@@ -5,7 +5,7 @@ local function p4_cmd(cmd)
 end
 
 local function split_line(s, delimiter)
-    result = {};
+    local result = {};
     for match in (s..delimiter):gmatch("(.-)"..delimiter) do
         table.insert(result, match);
     end
@@ -27,7 +27,7 @@ function P4.info(reload)
     if reload then
         P4._info = nil
     end
-    if P4_info then
+    if P4._info then
         return P4._info
     else
         local p4_info = {}
@@ -50,14 +50,16 @@ function P4.info(reload)
     end
 end
 
-function P4.setup(opts)
+-- Called once from init.lua: auto `p4 edit` on save and change markers in the sign column.
+function P4.setup()
+    P4.setup_auto_edit()
+    require('p4.signs').setup()
 end
 
 function P4.init(reload)
-    if not P4._info or reload then
-        local p4_info = P4.info(reload)
-        --vim.cmd('doautocommand User PerforceWorkspaceChanged')
-        print("[P4]: Workspace '" .. p4_info.client_name .. "'" .. " stream '" .. p4_info.client_stream .. "'")
+    local p4_info = P4.info(reload)
+    if p4_info then
+        print("[P4]: Workspace '" .. p4_info.client_name .. "' stream '" .. (p4_info.client_stream or '') .. "'")
     else
         print('[P4]: no workspace')
     end
@@ -97,6 +99,9 @@ end
 
 function P4.edit(filename)
     print(p4_cmd('edit ' .. file_or_buffer(filename)))
+    if (filename == nil or filename == '') and vim.uv.fs_access(vim.fn.expand('%:p'), 'W') then
+        vim.bo.readonly = false
+    end
 end
 
 function P4.revert(filename)
@@ -145,6 +150,46 @@ local function print_revision(file, rev)
         table.remove(lines)
     end
     return lines
+end
+
+-- True if `file` is under a P4 workspace, i.e. a P4CONFIG file (.p4config) sits in one of its parent folders.
+-- This avoids running p4 for every file that is opened.
+function P4.in_workspace(file)
+    if file == '' or file:match('^%a+://') then
+        return false
+    end
+    return vim.fs.root(file, vim.env.P4CONFIG or '.p4config') ~= nil
+end
+
+-- Opens the quickfix window for a P4 list (defined at the end of the file).
+local open_p4_quickfix
+
+P4.run = p4_run
+P4.error = p4_error
+P4.print_revision = print_revision
+
+-- Files that are not checked out are read-only on disk. In a P4 workspace, run `p4 edit` when you make the first
+-- change to one, so you can keep typing and save normally. (It can't wait until saving: Neovim refuses to write a
+-- read-only file before any save hook runs.) If `p4 edit` fails, the usual read-only warning is shown.
+function P4.setup_auto_edit()
+    local group = vim.api.nvim_create_augroup('P4AutoEdit', { clear = true })
+    vim.api.nvim_create_autocmd('FileChangedRO', {
+        group = group,
+        callback = function(args)
+            local file = vim.api.nvim_buf_get_name(args.buf)
+            if not vim.uv.fs_stat(file) or not P4.in_workspace(file) then
+                return
+            end
+            local result = p4_run(file, { 'edit', file })
+            local err = p4_error(result)
+            if err or not vim.uv.fs_access(file, 'W') then
+                vim.notify('[P4]: Could not open for edit: ' .. (err or vim.trim(result.stdout)), vim.log.levels.ERROR)
+                return
+            end
+            vim.bo[args.buf].readonly = false
+            vim.notify('[P4]: ' .. vim.trim(result.stdout))
+        end,
+    })
 end
 
 -- Diff the current buffer against a depot revision in a vertical split. `rev` is a P4 revision specifier
@@ -346,9 +391,99 @@ function P4.log()
         return
     end
     vim.fn.setqflist({}, ' ', { title = 'P4 history: ' .. vim.fn.fnamemodify(file, ':t'), items = items })
-    vim.cmd('copen')
-    -- d in the history list diffs the entry under the cursor against its previous revision.
-    vim.keymap.set('n', 'd', P4.diff_prev, { buffer = true, desc = 'P4: diff against previous revision' })
+    open_p4_quickfix()
+end
+
+-- Parse `p4 -ztag` output into a list of records (one per blank-line separated block).
+local function parse_ztag(output)
+    local records, current = {}, nil
+    for line in (output:gsub('\r', '') .. '\n'):gmatch('(.-)\n') do
+        local key, value = line:match('^%.%.%. (%S+) ?(.*)$')
+        if key then
+            current = current or {}
+            current[key] = value
+        elseif line == '' and current then
+            table.insert(records, current)
+            current = nil
+        end
+    end
+    if current then
+        table.insert(records, current)
+    end
+    return records
+end
+
+-- List the files opened in the current workspace in the quickfix list.
+function P4.opened()
+    local file = vim.fn.expand('%:p')
+    local from = (file ~= '' and not file:match('^p4://')) and file or (vim.fn.getcwd() .. '/.')
+
+    local result = p4_run(from, { '-ztag', 'opened' })
+    local err = p4_error(result)
+    if err then
+        vim.notify('[P4]: ' .. err, vim.log.levels.ERROR)
+        return
+    end
+    local opened = parse_ztag(result.stdout)
+    if #opened == 0 then
+        vim.notify('[P4]: No opened files')
+        return
+    end
+
+    -- Map depot paths to local paths with a single `p4 where`, depot paths on stdin.
+    local depot_files = vim.tbl_map(function(r) return r.depotFile end, opened)
+    local where = vim.system({ 'p4', '-ztag', '-x', '-', 'where' }, {
+        text = true,
+        cwd = vim.fn.fnamemodify(from, ':h'),
+        stdin = table.concat(depot_files, '\n') .. '\n',
+    }):wait()
+    local local_path = {}
+    for _, r in ipairs(parse_ztag(where.stdout or '')) do
+        if r.depotFile and r.path then
+            local_path[r.depotFile] = r.path
+        end
+    end
+
+    local items = {}
+    for _, r in ipairs(opened) do
+        table.insert(items, {
+            filename = local_path[r.depotFile] or r.depotFile,
+            lnum = 1,
+            text = string.format('%-12s %s', r.action or '', r.change == 'default' and 'default' or ('CL ' .. (r.change or '?'))),
+        })
+    end
+    table.sort(items, function(a, b) return a.filename < b.filename end)
+    vim.fn.setqflist({}, ' ', { title = 'P4 opened', items = items })
+    open_p4_quickfix()
+end
+
+-- In the :P4Opened list: open the entry under the cursor and diff it against the revision you have synced.
+local function diff_opened_entry()
+    local qf_win = vim.api.nvim_get_current_win()
+    P4.diff_close()
+    vim.cmd('cc ' .. vim.fn.line('.'))
+    P4.diff()
+    if vim.api.nvim_win_is_valid(qf_win) then
+        vim.api.nvim_set_current_win(qf_win)
+    end
+end
+
+-- d in a P4 quickfix list: in :P4Log diff the revision against the previous one, in :P4Opened diff the file
+-- against #have.
+function P4.qf_diff()
+    local title = vim.fn.getqflist({ title = 0 }).title
+    if title:match('^P4 history') then
+        P4.diff_prev()
+    elseif title == 'P4 opened' then
+        diff_opened_entry()
+    else
+        vim.notify('[P4]: d only works in the :P4Log and :P4Opened lists', vim.log.levels.WARN)
+    end
+end
+
+open_p4_quickfix = function()
+    vim.cmd('botright copen')
+    vim.keymap.set('n', 'd', P4.qf_diff, { buffer = true, desc = 'P4: diff entry' })
 end
 
 return P4

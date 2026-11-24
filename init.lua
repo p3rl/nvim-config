@@ -29,6 +29,14 @@ require("lazy").setup({
         }
     },
     { "folke/tokyonight.nvim", lazy = false },
+    { "Mofiqul/dracula.nvim", lazy = false, opts = { italic_comment = false } },
+    {
+        "rose-pine/neovim",
+        name = "rose-pine",
+        lazy = false,
+        -- "auto" follows vim.o.background: dark uses the main variant, light uses dawn.
+        opts = { variant = "auto", dark_variant = "main", styles = { italic = false } },
+    },
     {
         "ellisonleao/gruvbox.nvim",
         priority = 1000,
@@ -51,7 +59,7 @@ require("lazy").setup({
             invert_tabline = false,
             invert_intend_guides = false,
             inverse = true, -- invert background for search, diffs, statuslines and errors
-            contrast = "", -- can be "hard", "soft" or empty string
+            contrast = "soft", -- can be "hard", "soft" or empty string
             palette_overrides = {},
             overrides = {},
             dim_inactive = false,
@@ -104,6 +112,8 @@ require("lazy").setup({
 -- Lsp
 -------------------------------------------------------------------------------
 require("mason").setup()
+
+vim.lsp.log.set_level('off')
 
 vim.lsp.config['lua_ls'] = {
       -- Command and arguments to start the server.
@@ -171,6 +181,7 @@ vim.lsp.config['csharp-ls'] = {
 
 vim.lsp.enable('clangd')
 vim.lsp.enable('lua_ls')
+vim.lsp.enable('csharp-ls')
 
 -- gd goes to the declaration and gD to the definition of the symbol under the cursor. Only bound in buffers with a
 -- server that supports them, so other buffers keep the built-in gd and gD.
@@ -185,6 +196,12 @@ vim.api.nvim_create_autocmd('LspAttach', {
         end
         if client:supports_method('textDocument/definition') then
             vim.keymap.set('n', 'gD', vim.lsp.buf.definition, { buffer = args.buf, desc = 'LSP: go to definition' })
+        end
+        -- Alt-o switches between header and source (Foo.h <-> Foo.cpp), using clangd's lookup, which also
+        -- finds the file across UE's Public/Private folders. The command comes from nvim-lspconfig's clangd setup.
+        if client.name == 'clangd' then
+            vim.keymap.set('n', '<A-o>', '<cmd>LspClangdSwitchSourceHeader<CR>',
+                { buffer = args.buf, desc = 'LSP: switch header/source' })
         end
     end,
 })
@@ -253,11 +270,15 @@ local colorscheme = "gruvbox"
 vim.o.background = "light"
 vim.cmd('colorscheme ' .. colorscheme)
 
--- Cycle colorschemes: gruvbox dark -> gruvbox light -> tokyonight -> default.
+-- Cycle colorschemes: gruvbox dark -> gruvbox light -> tokyonight -> dracula -> rose-pine dark -> rose-pine light
+-- -> default.
 local colorschemes = {
     { name = "gruvbox", background = "dark" },
     { name = "gruvbox", background = "light" },
     { name = "tokyonight", background = "dark" },
+    { name = "dracula", background = "dark" },
+    { name = "rose-pine", background = "dark" },
+    { name = "rose-pine", background = "light" },
     { name = "default", background = "dark" },
 }
 vim.api.nvim_create_user_command('CycleColorscheme', function()
@@ -274,7 +295,6 @@ vim.api.nvim_create_user_command('CycleColorscheme', function()
     print(string.format("%s (%s)", next.name, next.background))
 end, {})
 
-vim.g.mapleader = ","
 vim.opt.number = true
 vim.opt.relativenumber = false
 vim.opt.wrap = false
@@ -293,7 +313,18 @@ vim.opt.softtabstop = 4
 vim.opt.shiftwidth = 4
 vim.opt.expandtab = true
 vim.opt.autoindent = true
-vim.opt.cindent = true
+vim.opt.undofile = true -- keep undo history after closing a file
+
+-- C-style indenting only for C-like languages; other filetypes use their own indent rules.
+vim.api.nvim_create_autocmd('FileType', {
+    pattern = { 'c', 'cpp', 'cs' },
+    callback = function() vim.bo.cindent = true end,
+})
+
+-- Briefly highlight yanked text.
+vim.api.nvim_create_autocmd('TextYankPost', {
+    callback = function() vim.hl.on_yank({ timeout = 150 }) end,
+})
 
 -- Commands
 -------------------------------------------------------------------------------
@@ -339,10 +370,19 @@ vim.api.nvim_create_user_command('P4DiffClose', function() require'p4'.diff_clos
 vim.api.nvim_create_user_command('P4Log', function() require'p4'.log() end, {})
 -- :P4DiffPrev (or d in the :P4Log list) diffs a revision against the one before it.
 vim.api.nvim_create_user_command('P4DiffPrev', function() require'p4'.diff_prev() end, {})
+-- :P4Opened lists your opened files in the quickfix list; d on an entry diffs it against the synced revision.
+vim.api.nvim_create_user_command('P4Opened', function() require'p4'.opened() end, {})
+-- :P4Annotate toggles a split showing the changelist, user and date of each line; <CR> there describes the change.
+vim.api.nvim_create_user_command('P4Annotate', function() require'p4.annotate'.toggle() end, {})
+-- Auto `p4 edit` when saving a file that is not checked out, change markers in the sign column (]h / [h).
+require'p4'.setup()
 
 -- Shell: run commands in another terminal tab running scripts/nvim-listener.ps1.
 -- :Shell <cmd> sends a command, :ShellRepeat sends the last one again.
+-- :ShellBuild <cmd> also loads the errors and warnings in the command's output into the quickfix list.
 vim.api.nvim_create_user_command('Shell', function(opts) require'shell'.send(opts.args) end,
+    { nargs = '+', complete = 'shellcmd' })
+vim.api.nvim_create_user_command('ShellBuild', function(opts) require'shell'.send(opts.args, { build = true }) end,
     { nargs = '+', complete = 'shellcmd' })
 vim.api.nvim_create_user_command('ShellRepeat', function() require'shell'.repeat_last() end, {})
 
@@ -431,6 +471,11 @@ vim.keymap.set('n', '<leader>qf', '<cmd>UEquickfix<CR>')
 -- Perforce
 vim.keymap.set('n', '<leader>ef', '<cmd>P4edit<CR>')
 vim.keymap.set('n', '<leader>rf', '<cmd>P4revert<CR>')
+vim.keymap.set('n', '<leader>pd', '<cmd>P4Diff<CR>', { desc = 'P4: diff against synced revision' })
+vim.keymap.set('n', '<leader>pc', '<cmd>P4DiffClose<CR>', { desc = 'P4: close diffs' })
+vim.keymap.set('n', '<leader>pl', '<cmd>P4Log<CR>', { desc = 'P4: file history' })
+vim.keymap.set('n', '<leader>po', '<cmd>P4Opened<CR>', { desc = 'P4: opened files' })
+vim.keymap.set('n', '<leader>pa', '<cmd>P4Annotate<CR>', { desc = 'P4: annotate' })
 vim.keymap.set('n', '<C-F9>', '<cmd>P4revgraph<CR>')
 vim.keymap.set('n', '<C-F10>', '<cmd>P4timelapse<CR>')
 

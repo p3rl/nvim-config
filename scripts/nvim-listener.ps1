@@ -6,6 +6,7 @@
 #
 # Protocol, over the named pipe \\.\pipe\<Name>: the client sends one JSON object per line,
 #     {"cmd": "msbuild Foo.sln"}
+# optionally with "log": "<path>" to also save the command's output to that file (used by :ShellBuild),
 # and gets one JSON line back when the command has finished,
 #     {"ok": true, "exit": 0}
 # The pipe only accepts connections from the current user.
@@ -24,12 +25,17 @@ function Wait-Task($task) {
     return $task
 }
 
-function Invoke-NvimCommand([string]$cmd) {
+function Invoke-NvimCommand([string]$cmd, [string]$log) {
     Write-Host "nvim> $cmd" -ForegroundColor Cyan
     $global:LASTEXITCODE = 0
     $ok = $true
     try {
-        Invoke-Expression $cmd | Out-Host
+        if ($log) {
+            # 2>&1 so compiler errors on stderr reach the log too; "$_" turns error records into plain text.
+            & { Invoke-Expression $cmd } 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log | Out-Host
+        } else {
+            Invoke-Expression $cmd | Out-Host
+        }
         $ok = $?
     } catch {
         Write-Host $_ -ForegroundColor Red
@@ -73,7 +79,7 @@ while ($true) {
 
             try {
                 $msg = $line | ConvertFrom-Json
-                $reply = Invoke-NvimCommand $msg.cmd
+                $reply = Invoke-NvimCommand $msg.cmd $msg.log
             } catch {
                 Write-Host "nvim> bad message: $line" -ForegroundColor Red
                 $reply = @{ ok = $false; exit = -1; error = "$_" }
