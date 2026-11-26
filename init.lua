@@ -346,6 +346,13 @@ vim.keymap.set('n', '<F7>', '<cmd>Build<CR>')
 vim.cmd [[command! FzfFiles :lua require'fzf-cmds'.files()]]
 vim.cmd [[command! FzfBuffers :lua require'fzf-cmds'.buffers()]]
 vim.cmd [[command! FzfTags :lua require'fzf-cmds'.tags()]]
+-- :FzfGrep [text] greps live as you type. In this and the LSP pickers, Tab marks several results and Ctrl-q
+-- marks all of them; marked results go to the quickfix list.
+vim.api.nvim_create_user_command('FzfGrep', function(opts) require'fzf-cmds'.live_grep(opts.args) end, { nargs = '?' })
+vim.api.nvim_create_user_command('FzfReferences', function() require'fzf-cmds'.lsp_references() end, {})
+vim.api.nvim_create_user_command('FzfSymbols', function() require'fzf-cmds'.lsp_document_symbols() end, {})
+vim.api.nvim_create_user_command('FzfWorkspaceSymbols',
+    function(opts) require'fzf-cmds'.lsp_workspace_symbols(opts.args) end, { nargs = '?' })
 
 -- Notes
 vim.cmd([[command! Notes lua require'notes'.open()]])
@@ -451,6 +458,12 @@ vim.keymap.set('n', 'S', [[:%s/<C-R>=expand('<cword>')<CR>/<C-R>=expand('<cword>
 vim.keymap.set('n', 'R', [[:,$s/<C-R>=expand('<cword>')<CR>/<C-R>=expand('<cword>')<CR>/gc<Left><Left><Left>]])
 vim.keymap.set('n', '<leader>ff', '<cmd>FzfFiles<CR>')
 vim.keymap.set('n', '<leader>ft', '<cmd>FzfTags<CR>')
+vim.keymap.set('n', '<leader>fg', '<cmd>FzfGrep<CR>', { desc = 'Fzf: live grep' })
+vim.keymap.set('n', '<leader>fw', function() require'fzf-cmds'.live_grep(vim.fn.expand('<cword>')) end,
+    { desc = 'Fzf: live grep word under cursor' })
+vim.keymap.set('n', '<leader>fr', '<cmd>FzfReferences<CR>', { desc = 'Fzf: LSP references' })
+vim.keymap.set('n', '<leader>fs', '<cmd>FzfSymbols<CR>', { desc = 'Fzf: LSP document symbols' })
+vim.keymap.set('n', '<leader>fS', '<cmd>FzfWorkspaceSymbols<CR>', { desc = 'Fzf: LSP workspace symbols' })
 vim.keymap.set('n', ';', '<cmd>FzfBuffers<CR>')
 --vim.keymap.set('n', 'n', 'nzz')
 --vim.keymap.set('n', 'N', 'Nzz')
