@@ -301,7 +301,7 @@ vim.opt.wrap = false
 vim.opt.hlsearch = true
 vim.opt.incsearch = true
 vim.opt.scrolloff = 8
-vim.opt.signcolumn = "auto"
+vim.opt.signcolumn = "yes" -- always shown, so the text does not shift when P4 change markers appear
 --vim.opt.updatetime = 50
 --vim.opt.colorcolumn = "140"
 vim.cmd('set ignorecase')
@@ -440,8 +440,6 @@ vim.keymap.set("n", "<C-f>", "<C-f>zz")
 vim.keymap.set("n", "[[", "[[zz")
 vim.keymap.set("n", "]]", "]]zz")
 
-vim.keymap.set('i', '{', '{}<Left>')
-vim.keymap.set('i', '[', '[]<Left>')
 vim.keymap.set('n', '<Esc>', '<cmd>noh<CR>')
 vim.keymap.set('n', '<C-n>', '<cmd>b#<CR>')
 vim.keymap.set('n', 'Y', 'y$')

@@ -75,7 +75,10 @@ function Signs.attach(buf)
             on_reload = function() schedule_update(buf) end,
         })
     end
-    vim.system({ 'p4', 'print', '-q', file .. '#have' }, { text = true, cwd = vim.fn.fnamemodify(file, ':h') },
+    -- PWD: p4 trusts $PWD over the working directory when looking for P4CONFIG, and a Neovim started from Git Bash
+    -- inherits one that points elsewhere.
+    local dir = vim.fn.fnamemodify(file, ':h')
+    vim.system({ 'p4', 'print', '-q', file .. '#have' }, { text = true, cwd = dir, env = { PWD = dir } },
         function(result)
             vim.schedule(function()
                 local s = state[buf]

@@ -1,22 +1,59 @@
 local P4 = { _info = nil }
 
-local function p4_cmd(cmd)
-    return vim.fn.system('p4 ' .. cmd)
-end
-
-local function split_line(s, delimiter)
-    local result = {};
-    for match in (s..delimiter):gmatch("(.-)"..delimiter) do
-        table.insert(result, match);
+-- Folder to run p4 or p4vc in for `file`, so its P4CONFIG picks the right workspace. Depot paths (//...) and
+-- empty names use the current buffer's folder, then Neovim's current directory (nil).
+local function p4_cwd(file)
+    if file == '' or file:match('^//') then
+        file = vim.fn.expand('%:p')
     end
-    return result;
+    local dir = file ~= '' and vim.fn.fnamemodify(file, ':h') or ''
+    if dir ~= '' and not file:match('^%a+://') and vim.fn.isdirectory(dir) == 1 then
+        return dir
+    end
+    return nil
 end
 
-local function file_or_buffer(filename)
+-- Run p4 without a shell, from the file's folder. Returns the result of vim.system.
+-- `-d` tells p4 the folder too: p4 trusts $PWD over the real working directory, and a Neovim started from Git Bash
+-- inherits a $PWD that points elsewhere.
+local function p4_run(file, args)
+    local cwd = p4_cwd(file)
+    local cmd = cwd and { 'p4', '-d', cwd } or { 'p4' }
+    return vim.system(vim.list_extend(cmd, args), { text = true, cwd = cwd }):wait()
+end
+
+-- Error text of a failed p4_run result, or nil if it succeeded.
+local function p4_error(result)
+    if result.code ~= 0 or (result.stderr or '') ~= '' then
+        return vim.trim(result.stderr ~= '' and result.stderr or result.stdout)
+    end
+end
+
+-- Output of a p4_run result without carriage returns and the trailing newline.
+local function p4_output(result)
+    return vim.trim((result.stdout or ''):gsub('\r', ''))
+end
+
+-- The current buffer's file, or `filename` when one is given. Depot paths (//...) are kept as they are.
+local function target_file(filename)
     if filename == nil or filename == '' then
         return vim.fn.expand('%:p')
     end
-    return P4.get_depot_path(filename)
+    if filename:match('^//') then
+        return filename
+    end
+    return vim.fn.fnamemodify(filename, ':p')
+end
+
+-- Shows the output of a p4 command, or its error.
+local function notify_result(result)
+    local err = p4_error(result)
+    if err then
+        vim.notify('[P4]: ' .. err, vim.log.levels.ERROR)
+    else
+        vim.notify('[P4]: ' .. p4_output(result))
+    end
+    return err == nil
 end
 
 local function ltrim(s)
@@ -29,28 +66,22 @@ function P4.info(reload)
     end
     if P4._info then
         return P4._info
-    else
-        local p4_info = {}
-        local info_string = p4_cmd('info')
-        if info_string then
-            for line in string.gmatch(info_string, '(.-)\n') do
-                if line then
-                    for k,v in string.gmatch(line, '(.-):(.*)') do
-                        local property = string.lower(string.gsub(k, ' ', '_'))
-                        local value = ltrim(v)
-                        p4_info[property] = value
-                    end
-                end
-            end
-        end
-        if p4_info.client_name then
-            P4._info = p4_info
-        end
-        return P4._info
     end
+    local p4_info = {}
+    local result = p4_run(vim.fn.expand('%:p'), { 'info' })
+    for line in (p4_output(result) .. '\n'):gmatch('(.-)\n') do
+        local k, v = line:match('^(.-):(.*)$')
+        if k then
+            p4_info[k:gsub(' ', '_'):lower()] = ltrim(v)
+        end
+    end
+    if p4_info.client_name then
+        P4._info = p4_info
+    end
+    return P4._info
 end
 
--- Called once from init.lua: auto `p4 edit` on save and change markers in the sign column.
+-- Called once from init.lua: auto `p4 -zprog=perforce-workflows -zversion=1.3.1 edit` on save and change markers in the sign column.
 function P4.setup()
     P4.setup_auto_edit()
     require('p4.signs').setup()
@@ -77,66 +108,67 @@ function P4.get_client_name()
     end
 end
 
+-- Depot path (//...) of a local file or depot path, or '' if it is not in a workspace.
 function P4.get_depot_path(filename)
     if filename == nil or filename == '' then
         return ''
     end
-
-    local result = p4_cmd('where ' .. filename)
-    if result ~= nil then
-        local tokens = split_line(result, " ")
-        return tokens[1]
+    local result = p4_run(filename, { '-ztag', '-F', '%depotFile%', 'where', filename })
+    if p4_error(result) then
+        return ''
     end
-
-    return ''
+    return p4_output(result)
 end
 
 function P4.copy_depot_path(filename)
-    local depot_path = P4.get_depot_path(file_or_buffer(filename))
+    local depot_path = P4.get_depot_path(target_file(filename))
+    if depot_path == '' then
+        vim.notify('[P4]: Not in a workspace', vim.log.levels.ERROR)
+        return
+    end
     print(depot_path)
     vim.fn.setreg('+', depot_path)
 end
 
 function P4.edit(filename)
-    print(p4_cmd('edit ' .. file_or_buffer(filename)))
-    if (filename == nil or filename == '') and vim.uv.fs_access(vim.fn.expand('%:p'), 'W') then
+    local file = target_file(filename)
+    notify_result(p4_run(file, { 'edit', file }))
+    if (filename == nil or filename == '') and vim.uv.fs_access(file, 'W') then
         vim.bo.readonly = false
     end
 end
 
 function P4.revert(filename)
-    print(p4_cmd('revert ' .. file_or_buffer(filename)))
-end
-
-function P4.revision_graph(filename)
-    local file = file_or_buffer(filename)
-    print("[P4]: Launching Revision Graph for '" .. file .. "'")
-    return vim.fn.system('p4vc revgraph ' .. file)
-end
-
-function P4.timelapse_view(filename)
-    local file = file_or_buffer(filename)
-    print("[P4]: Launching Timelapse View for '" .. file .. "'")
-    return vim.fn.system('p4vc timelapse ' .. file)
-end
-
-function P4.history_view(filename)
-    local file = file_or_buffer(filename)
-    print("[P4]: Launching History View for '" .. file .. "'")
-    return vim.fn.system('p4vc history ' .. file)
-end
-
--- Run p4 from the file's directory so its P4CONFIG picks the right workspace. Returns the result of vim.system.
-local function p4_run(file, args)
-    return vim.system(vim.list_extend({ 'p4' }, args), { text = true, cwd = vim.fn.fnamemodify(file, ':h') }):wait()
-end
-
--- Error text of a failed p4_run result, or nil if it succeeded.
-local function p4_error(result)
-    if result.code ~= 0 or (result.stderr or '') ~= '' then
-        return vim.trim(result.stderr ~= '' and result.stderr or result.stdout)
+    local file = target_file(filename)
+    if notify_result(p4_run(file, { 'revert', file })) then
+        -- Reload buffers whose file the revert changed on disk.
+        vim.cmd.checktime()
     end
 end
+
+-- Opens a P4V window (p4vc revgraph/timelapse/history) without waiting for it.
+local function p4vc(command, title, filename)
+    local file = target_file(filename)
+    local exe = vim.fn.exepath('p4vc')
+    if exe == '' then
+        vim.notify('[P4]: p4vc not found on PATH', vim.log.levels.ERROR)
+        return
+    end
+    print("[P4]: Launching " .. title .. " for '" .. file .. "'")
+    local cwd = p4_cwd(file)
+    -- PWD: like p4, P4V trusts $PWD over the working directory when looking for P4CONFIG (see p4_run).
+    vim.system({ exe, command, file }, { cwd = cwd, env = cwd and { PWD = cwd } or nil }, function(result)
+        if result.code ~= 0 then
+            vim.schedule(function()
+                vim.notify('[P4]: p4vc ' .. command .. ' failed: ' .. vim.trim(result.stderr or ''), vim.log.levels.ERROR)
+            end)
+        end
+    end)
+end
+
+function P4.revision_graph(filename) p4vc('revgraph', 'Revision Graph', filename) end
+function P4.timelapse_view(filename) p4vc('timelapse', 'Timelapse View', filename) end
+function P4.history_view(filename) p4vc('history', 'History View', filename) end
 
 -- Contents of `file` at revision `rev` (e.g. "#have", "#12", "@12345") as a list of lines, or nil and an error.
 local function print_revision(file, rev)
@@ -432,9 +464,11 @@ function P4.opened()
 
     -- Map depot paths to local paths with a single `p4 where`, depot paths on stdin.
     local depot_files = vim.tbl_map(function(r) return r.depotFile end, opened)
+    local where_cwd = p4_cwd(from)
     local where = vim.system({ 'p4', '-ztag', '-x', '-', 'where' }, {
         text = true,
-        cwd = vim.fn.fnamemodify(from, ':h'),
+        cwd = where_cwd,
+        env = where_cwd and { PWD = where_cwd } or nil, -- see p4_run
         stdin = table.concat(depot_files, '\n') .. '\n',
     }):wait()
     local local_path = {}
