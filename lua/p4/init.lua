@@ -81,7 +81,7 @@ function P4.info(reload)
     return P4._info
 end
 
--- Called once from init.lua: auto `p4 -zprog=perforce-workflows -zversion=1.3.1 edit` on save and change markers in the sign column.
+-- Called once from init.lua: auto `p4 edit` on save and change markers in the sign column.
 function P4.setup()
     P4.setup_auto_edit()
     require('p4.signs').setup()
